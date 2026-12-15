@@ -1,0 +1,60 @@
+# yeti radar odometry / localization (Burnett et al., RA-L 2021) - replication image
+#
+# Builds the yeti C++ library and executables (odometry, localization, ...) with
+# plain CMake on Ubuntu 18.04 + OpenCV 3.4 (built from source; the code needs the
+# OpenCV >= 3.3 DescriptorMatcher API and find_package(OpenCV 3)).
+#
+# The default command runs the paper's metric localization experiment (Table II):
+# radar-to-radar localization between the forward and reverse traversals of the
+# public Boreas sequence 2020-11-26-13-58, comparing rigid RANSAC with motion- and
+# Doppler-compensated estimates against the authors' ground truth. The data (about
+# 350 MB for all 428 pairs) is downloaded from the public Boreas S3 bucket at run
+# time (no account needed).
+#
+# Build (from the repository root):
+#   docker build -f docker/Dockerfile.demo -t osrr/keenan-burnett__yeti_radar_odometry:demo .
+# Run (all 428 pairs; mount a volume to keep the download between runs):
+#   docker run --rm -v "$PWD/boreas_data:/data" osrr/keenan-burnett__yeti_radar_odometry:demo
+# Quick run on the first 50 pairs:
+#   docker run --rm -e MAX_PAIRS=50 osrr/keenan-burnett__yeti_radar_odometry:demo
+# The run ends with "[demo] RESULT: PASS|FAIL".
+FROM ubuntu:18.04
+
+ARG OPENCV_VERSION=3.4.16
+ARG JOBS=3
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake wget ca-certificates unzip pkg-config \
+        libeigen3-dev libboost-system-dev libboost-filesystem-dev \
+        libpng-dev zlib1g-dev python3-dev python3-numpy python3-matplotlib \
+    && rm -rf /var/lib/apt/lists/*
+
+# Minimal OpenCV 3.4 (core, imgproc, imgcodecs, features2d, flann, highgui)
+RUN wget -q -O /tmp/opencv.tar.gz https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz \
+    && tar -xzf /tmp/opencv.tar.gz -C /tmp \
+    && mkdir /tmp/opencv-build && cd /tmp/opencv-build \
+    && cmake /tmp/opencv-${OPENCV_VERSION} \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DBUILD_LIST=core,imgproc,imgcodecs,features2d,flann,highgui \
+        -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF \
+        -DBUILD_opencv_apps=OFF -DBUILD_opencv_python2=OFF -DBUILD_opencv_python3=OFF \
+        -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF \
+        -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_OPENCL=OFF -DWITH_TIFF=OFF -DWITH_JASPER=OFF \
+        -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF -DWITH_JPEG=OFF -DBUILD_PNG=OFF \
+    && make -j${JOBS} install \
+    && cd / && rm -rf /tmp/opencv*
+
+# (Ubuntu 18.04 ships cmake 3.10: no -S/-B options)
+COPY . /yeti
+RUN mkdir /yeti/build && cd /yeti/build && cmake .. -DCMAKE_BUILD_TYPE=Release \
+        -DPYTHON_EXECUTABLE=/usr/bin/python3 \
+        -DPYTHON_INCLUDE_DIR=/usr/include/python3.6m \
+        -DPYTHON_LIBRARY=/usr/lib/x86_64-linux-gnu/libpython3.6m.so \
+    && make -j${JOBS}
+
+RUN useradd -m -u 1000 yeti && mkdir -p /data && chown yeti:yeti /data
+ENV DATA_DIR=/data OMP_NUM_THREADS=3
+USER yeti
+WORKDIR /home/yeti
+CMD ["bash", "/yeti/docker/run_demo.sh"]
